@@ -23,4 +23,4 @@ jobs:
         run: npm install
 
       - name: Start bot
-        run: node bot.js
+        run: node bot.cjs
