@@ -14,8 +14,6 @@ const {
 const { Boom } = require('@hapi/boom');
 const P = require('pino');
 const fs = require('fs');
-const readline = require('readline');
-const qrcode = require('qrcode-terminal');
 const path = require('path');
 
 // ═══════════ شبكة أمان ═══════════
@@ -25,6 +23,7 @@ process.on('unhandledRejection', err => console.error('رفض غير متوقع:
 // ═══════════ الإعدادات ═══════════
 const AUTH_FOLDER     = 'auth_info_baileys';
 const OWNER_NUMBERS   = ['276712008974397', '201151158382'];
+const BOT_PHONE       = '201151158382';
 const MAX_RECONNECT   = 5;
 const CUSTOM_CMDS_DIR = path.join(__dirname, 'custom_commands');
 
@@ -92,7 +91,7 @@ const ensureCustomCmdsDir = () => {
     if (!fs.existsSync(CUSTOM_CMDS_DIR)) fs.mkdirSync(CUSTOM_CMDS_DIR, { recursive: true });
 };
 
-const isSafeJsFilename = name => /^[^\s\/\\]+\.js$/i.test(name) && !name.includes('..');
+const isSafeJsFilename = name => /^[^\s\/\\]+\.(?:js|cjs)$/i.test(name) && !name.includes('..');
 
 const loadCustomCommandFile = filename => {
     const filePath = path.join(CUSTOM_CMDS_DIR, filename);
@@ -108,7 +107,7 @@ const loadAllCustomCommands = () => {
     ensureCustomCmdsDir();
     customCommands.clear();
     for (const filename of fs.readdirSync(CUSTOM_CMDS_DIR)) {
-        if (!filename.toLowerCase().endsWith('.js')) continue;
+        if (!/\.(?:js|cjs)$/i.test(filename)) continue;
         try {
             customCommands.set(filename, loadCustomCommandFile(filename));
             console.log(`✓ تم تحميل: ${filename}`);
@@ -159,9 +158,6 @@ const extractCommands = (code) => {
 let sock, reconnectCount = 0, pairingCodeRequested = false, stableConnTimer = null;
 const customCommands = new Map();
 const botStartTime = Date.now();
-
-const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-const askQuestion = q => new Promise(resolve => rl.question(q, a => resolve(a.trim())));
 
 // ═══════════ الأوامر الأساسية ═══════════
 const handlePing = async (jid, s) => {
@@ -214,7 +210,7 @@ const handleAddCommand = async (msg, jid, text, s) => {
         return s.sendMessage(jid, { text:
             `${TOP_DECO}\n\n` +
             `> *❌ خطأ في الصيغة*\n\n` +
-            `> *📌 الصيغة:* \`.اضافه اسم_الملف.js\`\n` +
+            `> *📌 الصيغة:* \`.اضافه اسم_الملف.cjs\`\n` +
             `> *💡 أو:* رد على رسالة فيها الكود\n\n` +
             `${BOTTOM_DECO}`
         });
@@ -360,16 +356,13 @@ const startMainBot = async () => {
     const { version } = await fetchLatestBaileysVersion();
     console.log(`إصدار WA Web: ${version.join('.')}`);
 
-    let phoneNumber = null, usePairing = false;
-    if (!state.creds?.registered) {
-        console.log('1. QR Code');
-        console.log('2. رمز الاقتران');
-        const choice = await askQuestion('اختر 1 أو 2: ');
-        if (choice === '2') {
-            usePairing = true;
-            phoneNumber = await askQuestion('أدخل رقمك: ');
-            if (!/^\d{10,15}$/.test(phoneNumber)) { console.log('رقم غير صالح'); process.exit(1); }
-        }
+    const phoneNumber = normalizeNum(process.env.BOT_PHONE || BOT_PHONE);
+    const usePairing = !state.creds?.registered;
+    pairingCodeRequested = false;
+
+    if (usePairing && !/^\d{10,15}$/.test(phoneNumber)) {
+        console.error('رقم البوت غير صالح لطلب رمز الاقتران.');
+        process.exit(1);
     }
 
     sock = makeWASocket({
@@ -393,25 +386,17 @@ const startMainBot = async () => {
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', async upd => {
-        const { connection, lastDisconnect, qr } = upd;
+        const { connection, lastDisconnect } = upd;
 
-        if (qr && !usePairing) {
-            console.log('\nامسح رمز QR:\n');
-            qrcode.generate(qr, { small: true });
-        }
-
-        if (usePairing && phoneNumber && !state.creds.registered && !pairingCodeRequested) {
+        if (usePairing && !state.creds?.registered && !pairingCodeRequested && (connection === 'connecting' || connection === 'open')) {
             pairingCodeRequested = true;
             try {
-                await new Promise(r => setTimeout(r, 5000));
+                await new Promise(r => setTimeout(r, 3000));
                 const code = await sock.requestPairingCode(phoneNumber);
-                console.log(`\nرمز الاقتران: ${code?.match(/.{1,4}/g)?.join('-') || code}\n`);
+                console.log(`\nرمز الاقتران للرقم ${phoneNumber}: ${code?.match(/.{1,4}/g)?.join('-') || code}\n`);
             } catch (e) {
-                console.error('فشل طلب الرمز:', e.message);
-                usePairing = false;
+                console.error('فشل طلب رمز الاقتران:', e.message);
                 pairingCodeRequested = false;
-                setTimeout(() => { sock = null; startMainBot(); }, 3000);
-                return;
             }
         }
 
@@ -439,7 +424,6 @@ const startMainBot = async () => {
                 setTimeout(() => { sock = null; startMainBot(); }, 10000 * reconnectCount);
             } else {
                 console.log('تم الوصول للحد الأقصى من محاولات الاتصال.');
-                rl.close();
                 process.exit(1);
             }
         }
@@ -453,6 +437,5 @@ console.log('⟳ جاري تشغيل البوت...\n');
 loadAllCustomCommands();
 startMainBot().catch(e => {
     console.error('خطأ فادح:', e);
-    rl.close();
     process.exit(1);
 });
